@@ -1,0 +1,702 @@
+
+<!DOCTYPE html>
+<html>
+	<head>
+		<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+		<title>retrypool: Go Coverage Report</title>
+		<style>
+			body {
+				background: black;
+				color: rgb(80, 80, 80);
+			}
+			body, pre, #legend span {
+				font-family: Menlo, monospace;
+				font-weight: bold;
+			}
+			#topbar {
+				background: black;
+				position: fixed;
+				top: 0; left: 0; right: 0;
+				height: 42px;
+				border-bottom: 1px solid rgb(80, 80, 80);
+			}
+			#content {
+				margin-top: 50px;
+			}
+			#nav, #legend {
+				float: left;
+				margin-left: 10px;
+			}
+			#legend {
+				margin-top: 12px;
+			}
+			#nav {
+				margin-top: 10px;
+			}
+			#legend span {
+				margin: 0 5px;
+			}
+			.cov0 { color: rgb(192, 0, 0) }
+.cov1 { color: rgb(128, 128, 128) }
+.cov2 { color: rgb(116, 140, 131) }
+.cov3 { color: rgb(104, 152, 134) }
+.cov4 { color: rgb(92, 164, 137) }
+.cov5 { color: rgb(80, 176, 140) }
+.cov6 { color: rgb(68, 188, 143) }
+.cov7 { color: rgb(56, 200, 146) }
+.cov8 { color: rgb(44, 212, 149) }
+.cov9 { color: rgb(32, 224, 152) }
+.cov10 { color: rgb(20, 236, 155) }
+
+		</style>
+	</head>
+	<body>
+		<div id="topbar">
+			<div id="nav">
+				<select id="files">
+				
+				<option value="file0">github.com/n-r-w/retrypool/options.go (50.0%)</option>
+				
+				<option value="file1">github.com/n-r-w/retrypool/retrypool.go (82.7%)</option>
+				
+				</select>
+			</div>
+			<div id="legend">
+				<span>not tracked</span>
+			
+				<span class="cov0">not covered</span>
+				<span class="cov8">covered</span>
+			
+			</div>
+		</div>
+		<div id="content">
+		
+		<pre class="file" id="file0" style="display: none">package retrypool
+
+import "time"
+
+type Option[T any] func(*options[T])
+
+// WithRetryDelay initial pause between retries
+func WithRetryDelay[T any](delay time.Duration) Option[T] <span class="cov8" title="1">{
+        return func(o *options[T]) </span><span class="cov8" title="1">{
+                o.retryDelay = delay
+        }</span>
+}
+
+// WithMaxRetryDelay is the maximum pause between retries. The retry time will start with RetryDelay and double after each unsuccessful error queue processing.
+func WithMaxRetryDelay[T any](delay time.Duration) Option[T] <span class="cov8" title="1">{
+        return func(o *options[T]) </span><span class="cov8" title="1">{
+                o.maxRetryDelay = delay
+        }</span>
+}
+
+// WithProcessingDelay is the timeout based on which a context will be created and passed to the data processing function.
+func WithProcessingDelay[T any](delay time.Duration) Option[T] <span class="cov8" title="1">{
+        return func(o *options[T]) </span><span class="cov8" title="1">{
+                o.processingDelay = delay
+        }</span>
+}
+
+// WithSuccessFunc. Called when data is successfully sent after an error
+func WithSuccessFunc[T any](f SuccessFunc[T]) Option[T] <span class="cov0" title="0">{
+        return func(o *options[T]) </span><span class="cov0" title="0">{
+                o.successFunc = f
+        }</span>
+}
+
+// WithMaxAge is the maximum message lifetime. Used for monitoring purposes.
+func WithMaxAge[T any](age time.Duration) Option[T] <span class="cov8" title="1">{
+        return func(o *options[T]) </span><span class="cov8" title="1">{
+                o.maxAge = age
+        }</span>
+}
+
+// WithMetricFuncs functions for working with metrics
+func WithMetricFuncs[T any](
+        dataLostCountFunc, metricRetryCountFunc, metricFirstCount MetricCounterFunc,
+        metricTimeToMaxFunc, metricRetryDelayToMaxFunc MetricGaugeFunc,
+) Option[T] <span class="cov0" title="0">{
+        return func(o *options[T]) </span><span class="cov0" title="0">{
+                o.dataLostCountFunc = dataLostCountFunc
+                o.metricRetryCountFunc = metricRetryCountFunc
+                o.metricFirstCount = metricFirstCount
+                o.metricTimeToMaxFunc = metricTimeToMaxFunc
+                o.metricRetryDelayToMaxFunc = metricRetryDelayToMaxFunc
+        }</span>
+}
+
+// options initialization parameters for RetryPool
+type options[T any] struct {
+        retryDelay      time.Duration  // initial pause between retries
+        maxRetryDelay   time.Duration  // maximum pause between retries. Retry time will start with RetryDelay and double after each unsuccessful error queue processing
+        processingDelay time.Duration  // timeout based on which a context will be created and passed to the data processing function
+        successFunc     SuccessFunc[T] // called when data is successfully sent after an error
+        maxAge          time.Duration  // maximum message lifetime. Used for monitoring purposes
+
+        dataLostCountFunc         MetricCounterFunc // monitoring the number of lost data
+        metricRetryCountFunc      MetricCounterFunc // monitoring the number of retry attempts
+        metricFirstCount          MetricCounterFunc // monitoring the number of initial processing attempts
+        metricTimeToMaxFunc       MetricGaugeFunc   // monitoring the maximum age of data in the queue
+        metricRetryDelayToMaxFunc MetricGaugeFunc   // monitoring the delay before retrying data processing from the error queue
+}
+</pre>
+		
+		<pre class="file" id="file1" style="display: none">// Package retrypool Execution of tasks for processing data in multiple workers with error control.
+// In case of an error, the data is deferred to a buffer and periodic retries are made.
+// Data is deleted from the error buffer through the ErrorFunc function.
+package retrypool
+
+import (
+        "context"
+        "fmt"
+        "runtime/debug"
+        "sync"
+        "sync/atomic"
+        "time"
+
+        "github.com/gammazero/deque"
+)
+
+// StateInformer interface for collecting usage statistics without the need to specify a pointer to the RetryPool itself, which requires typing
+type StateInformer interface {
+        InboundQueueLen() int64
+        RetryQueueLen() int64
+        InboundQueueMax() int
+        RetryQueueMax() int
+}
+
+// WorkFunc is the main function for processing data.
+type WorkFunc[T any] func(ctx context.Context, v T, age time.Duration) error
+
+// ErrorFunc is a function for error handling. The parameter "closing" is true when the last attempt is made before stopping.
+type ErrorFunc[T any] func(err error, v T, age time.Duration, closing bool) (keep bool)
+
+// SuccessFunc is called when data is successfully sent after an error
+type SuccessFunc[T any] func(v T, age time.Duration)
+
+// LogPanicFunc is a function for logging panics.
+type LogPanicFunc func(ctx context.Context, recoverInfo any, stack []byte)
+
+// MetricCounterFunc is a function for modifying Counter metrics
+type MetricCounterFunc func()
+
+// MetricGaugeFunc is a function for modifying Gauge metrics
+type MetricGaugeFunc func(float64)
+
+// RetryPool ...
+type RetryPool[T any] struct {
+        opts options[T] // parameters
+
+        inboundQueueSize int          // size of the queue for processing. It receives both incoming data and data from the error queue
+        retryQueueSize   int          // size of the error queue. When it exceeds, the Add method will return false
+        workerCount      int          // number of goroutines that process the data
+        workFunc         WorkFunc[T]  // function for processing data
+        errorFunc        ErrorFunc[T] // function for managing the lifetime of data in the error queue. If ErrorFunc returns true, the data is returned to the queue; otherwise, it is removed from it
+
+        muErrorQueue         sync.RWMutex
+        errorQueue           *deque.Deque[bufferItem[T]] // queue for retries
+        errorQueueLen        int64                       // atomic value of the current queue size, to avoid unnecessary lock in the Add method
+        lastRetrySuccessBool int32                       // atomic boolean value. success of the last retry attempt
+
+        muInboundQueue  sync.Mutex
+        chInbound       chan bufferItem[T]          // unbuffered channel for receiving data for processing
+        inboundQueue    *deque.Deque[bufferItem[T]] // queue for processing. Channels are not used to minimize memory allocation
+        inboundQueueLen int64                       // atomic value of the current queue size, to avoid unnecessary locks
+
+        wgInboundExtractor     *sync.WaitGroup // control the completion of the worker extracting data from the processing queue
+        chInboundExtractor     chan struct{}   // channel for notification of new incoming data
+        currentErrorRetryDelay int64           // current interval between retry attempts (time.Duration)
+
+        wgCloseWorkers        *sync.WaitGroup // control the completion of the main workers
+        processingCount       int64           // number of operations being processed
+        retryProcessingCount  int64           // number of retry operations being processed
+        wgCloseRetryExtractor *sync.WaitGroup // control the completion of the worker extracting data from the error queue
+
+        isClosingBool int32 // closing state
+
+        maxAge int64 // maximum age of data in the error queue, used for monitoring
+
+        logPanicFunc LogPanicFunc // panic logging function
+
+        dataLostCountFunc         MetricCounterFunc // monitoring the number of lost data
+        metricRetryCountFunc      MetricCounterFunc // monitoring the number of retries
+        metricFirstCount          MetricCounterFunc // monitoring the number of initial processing attempts
+        metricTimeToMaxFunc       MetricGaugeFunc   // monitoring the maximum age of data in the queue
+        metricRetryDelayToMaxFunc MetricGaugeFunc   // monitoring the delay before retrying data from the error queue
+}
+
+type bufferItem[T any] struct {
+        v     T
+        t     time.Time
+        retry bool // first attempt or retry. Not protected because there can be no collisions. Needed for the SuccessFunc handler.
+}
+
+// New creates a RetryPool
+func New[T any](inboundQueueSize, retryQueueSize, workerCount int, workFunc WorkFunc[T], errorFunc ErrorFunc[T], opts ...Option[T]) *RetryPool[T] <span class="cov8" title="1">{
+        if inboundQueueSize &lt;= 0 || retryQueueSize &lt;= 0 || workerCount &lt;= 0 || workFunc == nil || errorFunc == nil </span><span class="cov0" title="0">{
+                panic("invalid parameters")</span>
+        }
+
+        <span class="cov8" title="1">o := options[T]{}
+        for _, opt := range opts </span><span class="cov8" title="1">{
+                opt(&amp;o)
+        }</span>
+
+        <span class="cov8" title="1">const (
+                defaultRetryDelay      = time.Second
+                defaultProcessingDelay = time.Hour
+                defaultMaxAge          = time.Minute * 10
+        )
+
+        if o.retryDelay &lt;= 0 </span><span class="cov0" title="0">{
+                o.retryDelay = defaultRetryDelay
+        }</span>
+        <span class="cov8" title="1">if o.maxRetryDelay &lt; o.retryDelay </span><span class="cov0" title="0">{
+                o.maxRetryDelay = o.retryDelay
+        }</span>
+        <span class="cov8" title="1">if o.processingDelay &lt;= 0 </span><span class="cov0" title="0">{
+                o.processingDelay = defaultProcessingDelay
+        }</span>
+        <span class="cov8" title="1">if o.maxAge &lt;= 0 </span><span class="cov0" title="0">{
+                o.maxAge = defaultMaxAge
+        }</span>
+
+        <span class="cov8" title="1">c := &amp;RetryPool[T]{
+                opts:                   o,
+                muErrorQueue:           sync.RWMutex{},
+                errorQueue:             deque.New[bufferItem[T]](),
+                errorQueueLen:          0,
+                lastRetrySuccessBool:   0,
+                muInboundQueue:         sync.Mutex{},
+                chInbound:              make(chan bufferItem[T]),
+                inboundQueue:           deque.New[bufferItem[T]](),
+                inboundQueueLen:        0,
+                wgInboundExtractor:     &amp;sync.WaitGroup{},
+                chInboundExtractor:     make(chan struct{}, 1),
+                currentErrorRetryDelay: int64(o.retryDelay),
+                wgCloseWorkers:         &amp;sync.WaitGroup{},
+                processingCount:        0,
+                retryProcessingCount:   0,
+                wgCloseRetryExtractor:  &amp;sync.WaitGroup{},
+                isClosingBool:          0,
+                inboundQueueSize:       inboundQueueSize,
+                retryQueueSize:         retryQueueSize,
+                workerCount:            workerCount,
+                workFunc:               workFunc,
+                errorFunc:              errorFunc,
+        }
+
+        // Workers for processing queue
+        c.wgCloseWorkers.Add(c.workerCount)
+        for i := 0; i &lt; c.workerCount; i++ </span><span class="cov8" title="1">{
+                go c.worker()
+        }</span>
+
+        // Worker for extracting from error queue
+        <span class="cov8" title="1">c.wgCloseRetryExtractor.Add(1)
+        go c.retryExtractor()
+
+        // Worker for extracting incoming data from the queue
+        c.wgInboundExtractor.Add(1)
+        go c.inboundExtractor()
+
+        return c</span>
+}
+
+// InboundQueueLen returns the current size of the queue for processing data plus the number of items being processed.
+// Used for statistics and debugging.
+func (d *RetryPool[T]) InboundQueueLen() int64 <span class="cov0" title="0">{
+        return atomic.LoadInt64(&amp;d.inboundQueueLen) + atomic.LoadInt64(&amp;d.processingCount)
+}</span>
+
+// RetryQueueLen returns the current size of the error queue (data from this queue periodically goes back to InboundQueue) plus the number of items being retried.
+// Used for statistics and debugging.
+func (d *RetryPool[T]) RetryQueueLen() int64 <span class="cov8" title="1">{
+        return atomic.LoadInt64(&amp;d.errorQueueLen) + atomic.LoadInt64(&amp;d.retryProcessingCount)
+}</span>
+
+// InboundQueueMax is the maximum size of the queue for processing data
+func (d *RetryPool[T]) InboundQueueMax() int <span class="cov0" title="0">{
+        return d.inboundQueueSize
+}</span>
+
+// RetryQueueMax is the maximum size of the error queue
+func (d *RetryPool[T]) RetryQueueMax() int <span class="cov0" title="0">{
+        return d.retryQueueSize
+}</span>
+
+// RetryDelay initial pause between retries
+func (d *RetryPool[T]) RetryDelay() time.Duration <span class="cov8" title="1">{
+        return d.opts.retryDelay
+}</span>
+
+// MaxRetryDelay is the maximum pause between retries
+func (d *RetryPool[T]) MaxRetryDelay() time.Duration <span class="cov8" title="1">{
+        return d.opts.maxRetryDelay
+}</span>
+
+// ProcessingDelay is the timeout based on which a context will be created and passed to the data processing function
+func (d *RetryPool[T]) ProcessingDelay() time.Duration <span class="cov0" title="0">{
+        return d.opts.processingDelay
+}</span>
+
+// MaxAge is the maximum lifetime of messages. Used for monitoring the state.
+func (d *RetryPool[T]) MaxAge() time.Duration <span class="cov0" title="0">{
+        return d.opts.maxAge
+}</span>
+
+// Exec executes the processing immediately and if it returns an error, adds it to the queue.
+// Returns an error if it occurred and it was not possible to add it to the queue due to overflow or stop.
+func (d *RetryPool[T]) Exec(ctx context.Context, v T) error <span class="cov8" title="1">{
+        if err := d.workFunc(ctx, v, 0); err != nil </span><span class="cov0" title="0">{
+                if !d.Add(v) </span><span class="cov0" title="0">{
+                        return err
+                }</span>
+        }
+
+        <span class="cov8" title="1">return nil</span>
+}
+
+// Add adds data to the processing queue. Returns false if the queue is full or if Stop was called.
+func (d *RetryPool[T]) Add(v T) bool <span class="cov8" title="1">{
+        // Check the error queue for overflow. This needs to be done here because data is continuously retrieved from the channel inside the worker.
+        // We don't need 100% control over overflow, so we use a separate atomic variable.
+        if atomic.LoadInt64(&amp;d.errorQueueLen) &gt;= int64(d.retryQueueSize) </span><span class="cov8" title="1">{
+                if d.dataLostCountFunc != nil </span><span class="cov0" title="0">{
+                        d.dataLostCountFunc()
+                }</span>
+                <span class="cov8" title="1">return false</span>
+        }
+
+        <span class="cov8" title="1">return d.addHelper(bufferItem[T]{
+                v:     v,
+                t:     time.Now(),
+                retry: false,
+        }, true)</span>
+}
+
+// Add data to the processing queue. Returns false if the buffer is full.
+// regularCall - external call from the Add method
+func (d *RetryPool[T]) addHelper(item bufferItem[T], regularCall bool) bool <span class="cov8" title="1">{
+        d.muInboundQueue.Lock()
+        defer d.muInboundQueue.Unlock() // We won't hang in this method, so we can unlock on exit.
+
+        if regularCall &amp;&amp; d.isClosing() </span><span class="cov0" title="0">{
+                if d.dataLostCountFunc != nil </span><span class="cov0" title="0">{
+                        d.dataLostCountFunc()
+                }</span>
+                <span class="cov0" title="0">return false</span> // Call from the Add method while in the closing state
+        }
+
+        <span class="cov8" title="1">if d.inboundQueue.Len() &gt; d.inboundQueueSize </span><span class="cov8" title="1">{
+                if d.dataLostCountFunc != nil </span><span class="cov0" title="0">{
+                        d.dataLostCountFunc()
+                }</span>
+                <span class="cov8" title="1">return false</span> // Processing queue overflow
+        }
+
+        <span class="cov8" title="1">d.inboundQueue.PushBack(item)
+        atomic.StoreInt64(&amp;d.inboundQueueLen, int64(d.inboundQueue.Len()))
+
+        select </span>{
+        case d.chInboundExtractor &lt;- struct{}{}:<span class="cov8" title="1"></span> // Notify about the presence of data
+        default:<span class="cov8" title="1"></span> // If chInboundExtractor is full, it means the notification is already there
+        }
+
+        <span class="cov8" title="1">return true</span>
+}
+
+// Stop closes the reception of new tasks (Add will return false), then tries to process the buffer one last time.
+func (d *RetryPool[T]) Stop() <span class="cov8" title="1">{
+        d.muInboundQueue.Lock() // Lock to prevent race condition with addHelper for the isClosing state
+        d.setClosing()          // Enter the closing state
+        d.muInboundQueue.Unlock()
+
+        d.wgCloseRetryExtractor.Wait() // Wait for the error queue handler to finish
+
+        // Stop the inbound data queue handler
+        close(d.chInboundExtractor)
+        d.wgInboundExtractor.Wait()
+
+        // Stop the data processing workers
+        close(d.chInbound)
+        d.wgCloseWorkers.Wait()
+
+        // Report the loss of all data remaining in the error queue
+        errorLostOnStop := fmt.Errorf("data lost due to retrypool shutdown")
+        for </span><span class="cov8" title="1">{
+                if item, ok := d.getFromErrorQueue(); ok </span><span class="cov8" title="1">{
+                        d.errorFunc(errorLostOnStop, item.v, time.Since(item.t), true)
+                        if d.dataLostCountFunc != nil </span><span class="cov0" title="0">{
+                                d.dataLostCountFunc() // Data is lost
+                        }</span>
+                } else<span class="cov8" title="1"> {
+                        break</span>
+                }
+        }
+
+        // Reset metric data
+        <span class="cov8" title="1">d.timeToMaxMetric(0)
+
+        if d.metricRetryDelayToMaxFunc != nil </span><span class="cov0" title="0">{
+                d.metricRetryDelayToMaxFunc(0)
+        }</span>
+}
+
+// Data processing
+func (d *RetryPool[T]) worker() <span class="cov8" title="1">{
+        defer d.wgCloseWorkers.Done()
+
+        for </span><span class="cov8" title="1">{
+                // Retrieve data from the inbound queue
+                item, ok := &lt;-d.chInbound
+                if !ok </span><span class="cov8" title="1">{
+                        return
+                }</span>
+
+                <span class="cov8" title="1">ctx, cancelFunc := d.getContext()
+                age := time.Since(item.t)
+
+                if item.retry </span><span class="cov8" title="1">{
+                        if d.metricRetryCountFunc != nil </span><span class="cov0" title="0">{
+                                d.metricRetryCountFunc()
+                        }</span>
+                } else<span class="cov8" title="1"> {
+                        if d.metricFirstCount != nil </span><span class="cov0" title="0">{
+                                d.metricFirstCount()
+                        }</span>
+                }
+
+                <span class="cov8" title="1">err := d.execWithRecover(ctx, item.v, age) // Process the data
+                atomic.AddInt64(&amp;d.processingCount, -1)
+                if item.retry </span><span class="cov8" title="1">{
+                        atomic.AddInt64(&amp;d.retryProcessingCount, -1)
+                }</span>
+
+                <span class="cov8" title="1">if err != nil </span><span class="cov8" title="1">{
+                        if item.retry </span><span class="cov8" title="1">{
+                                atomic.StoreInt32(&amp;d.lastRetrySuccessBool, 0) // Failed to send data successfully after an error
+                        }</span>
+
+                        <span class="cov8" title="1">closing := d.isClosing()
+
+                        if d.errorFunc(err, item.v, time.Since(item.t), // Age at the time of processing
+                                // Pass the closing flag to indicate that we are permanently losing data and there will be no return to the queue
+                                closing) &amp;&amp; !closing </span><span class="cov8" title="1">{
+                                // Add to the error queue on error. If the work is finished, do not add
+                                d.addToErrorQueue(item)
+                                d.timeToMaxMetric(time.Since(item.t)) // Record the lifetime in metrics
+                        }</span> else<span class="cov8" title="1"> {
+                                if d.dataLostCountFunc != nil </span><span class="cov0" title="0">{
+                                        d.dataLostCountFunc() // Data is lost
+                                }</span>
+                                <span class="cov8" title="1">d.timeToMaxMetric(0)</span> // Reset the metric with data about the lifetime
+                        }
+                } else<span class="cov8" title="1"> if item.retry </span><span class="cov8" title="1">{
+                        atomic.StoreInt32(&amp;d.lastRetrySuccessBool, 1) // Successfully sent data after an error
+
+                        if d.opts.successFunc != nil </span><span class="cov0" title="0">{
+                                d.opts.successFunc(item.v, age)
+                        }</span>
+
+                        <span class="cov8" title="1">d.timeToMaxMetric(0) // Reset the metric with data about the lifetime
+
+                        if d.metricRetryDelayToMaxFunc != nil </span><span class="cov0" title="0">{
+                                d.metricRetryDelayToMaxFunc(0) // Reset the metric for the percentage of retry delays for a better graph
+                        }</span>
+                }
+
+                <span class="cov8" title="1">cancelFunc()</span>
+        }
+}
+
+// Periodically retrieves data from the error queue and sends it to the processing queue
+func (d *RetryPool[T]) retryExtractor() <span class="cov8" title="1">{
+        defer d.wgCloseRetryExtractor.Done()
+
+        for </span><span class="cov8" title="1">{
+                if d.isClosing() </span><span class="cov8" title="1">{
+                        return
+                }</span>
+
+                // The pause between retries is dynamically calculated based on a combination of factors
+                <span class="cov8" title="1">delay := d.updateRetryDelay()
+                time.Sleep(delay)
+
+                if item, ok := d.getFromErrorQueue(); ok </span><span class="cov8" title="1">{ // Retrieve items from the error queue
+                        // and send them to the unbuffered channel, from which the workers will retrieve the data
+                        // We can start waiting for chInbound to be available here, but it's fine
+                        d.addToInboundChannel(item)
+
+                        // Report the percentage of retry delays metric
+                        if d.metricRetryDelayToMaxFunc != nil </span><span class="cov0" title="0">{
+                                d.metricRetryDelayToMaxFunc(100.0 * float64(delay) / float64(d.opts.maxRetryDelay))
+                        }</span>
+                } else<span class="cov8" title="1"> {
+                        // Reset the retry delay percentage metric for a better graph
+                        if d.metricRetryDelayToMaxFunc != nil </span><span class="cov0" title="0">{
+                                d.metricRetryDelayToMaxFunc(0)
+                        }</span>
+                }
+        }
+}
+
+// Send to the unbuffered channel, from which the workers will retrieve the data
+func (d *RetryPool[T]) addToInboundChannel(item bufferItem[T]) <span class="cov8" title="1">{
+        atomic.AddInt64(&amp;d.processingCount, 1)
+        if item.retry </span><span class="cov8" title="1">{
+                atomic.AddInt64(&amp;d.retryProcessingCount, 1)
+        }</span>
+        <span class="cov8" title="1">d.chInbound &lt;- item</span>
+}
+
+// Process the inbound data queue
+func (d *RetryPool[T]) inboundExtractor() <span class="cov8" title="1">{
+        defer d.wgInboundExtractor.Done()
+
+        for </span><span class="cov8" title="1">{
+                // Sleep until new data appears
+                _, ok := &lt;-d.chInboundExtractor
+
+                // Retrieve data from the inbound queue
+                for </span><span class="cov8" title="1">{
+                        d.muInboundQueue.Lock()
+                        if d.inboundQueue.Len() == 0 </span><span class="cov8" title="1">{
+                                d.muInboundQueue.Unlock()
+                                break</span>
+                        }
+                        <span class="cov8" title="1">item := d.inboundQueue.PopFront()
+                        atomic.StoreInt64(&amp;d.inboundQueueLen, int64(d.inboundQueue.Len()))
+                        d.muInboundQueue.Unlock()
+
+                        // Send to the unbuffered channel, from which the workers will retrieve the data
+                        d.addToInboundChannel(item)</span>
+                }
+
+                <span class="cov8" title="1">if !ok </span><span class="cov8" title="1">{
+                        return
+                }</span>
+        }
+}
+
+// In the closing process
+func (d *RetryPool[T]) isClosing() bool <span class="cov8" title="1">{
+        return atomic.LoadInt32(&amp;d.isClosingBool) &gt; 0
+}</span>
+
+func (d *RetryPool[T]) setClosing() <span class="cov8" title="1">{
+        atomic.StoreInt32(&amp;d.isClosingBool, 1)
+}</span>
+
+// Calculate the delay between retrieving data from the error queue
+func (d *RetryPool[T]) updateRetryDelay() time.Duration <span class="cov8" title="1">{
+        var currentDelay int64
+
+        errorQueueLen := atomic.LoadInt64(&amp;d.errorQueueLen)               // Current size of the error queue
+        retryProcessingCount := atomic.LoadInt64(&amp;d.retryProcessingCount) // Number of retry operations being processed
+
+        if atomic.LoadInt32(&amp;d.lastRetrySuccessBool) &gt; 0 &amp;&amp; // The last retry operation was successful
+                errorQueueLen &gt; 0 </span><span class="cov8" title="1">{ // The error queue is not empty
+                currentDelay = 0 // Remove the interval for quickly draining data from the queue
+        }</span> else<span class="cov8" title="1"> if errorQueueLen+retryProcessingCount == 0 </span><span class="cov8" title="1">{ // The error queue is empty and nothing has been sent for processing
+                // There is no point in increasing the retry timeout, as there is nothing to send
+                currentDelay = int64(d.opts.retryDelay) // Minimum interval
+        }</span> else<span class="cov8" title="1"> {
+                // Gradually increase the timeout to the maximum
+                currentDelay = atomic.LoadInt64(&amp;d.currentErrorRetryDelay) * 2 // nolint:gomnd
+                if currentDelay &gt; int64(d.opts.maxRetryDelay) </span><span class="cov8" title="1">{
+                        currentDelay = int64(d.opts.maxRetryDelay)
+                }</span>
+        }
+
+        <span class="cov8" title="1">atomic.StoreInt64(&amp;d.currentErrorRetryDelay, currentDelay)
+        return time.Duration(currentDelay)</span>
+}
+
+// Retrieve one item from the error queue
+func (d *RetryPool[T]) getFromErrorQueue() (item bufferItem[T], hasData bool) <span class="cov8" title="1">{
+        d.muErrorQueue.Lock()
+        defer d.muErrorQueue.Unlock()
+
+        if d.errorQueue.Len() == 0 </span><span class="cov8" title="1">{
+                return bufferItem[T]{}, false
+        }</span>
+
+        <span class="cov8" title="1">item = d.errorQueue.PopFront()
+        atomic.StoreInt64(&amp;d.errorQueueLen, int64(d.errorQueue.Len()))
+
+        return item, true</span>
+}
+
+// Add to the error queue
+func (d *RetryPool[T]) addToErrorQueue(item bufferItem[T]) <span class="cov8" title="1">{
+        d.muErrorQueue.Lock()
+        item.retry = true
+        d.errorQueue.PushBack(item)
+        atomic.StoreInt64(&amp;d.errorQueueLen, int64(d.errorQueue.Len()))
+        d.muErrorQueue.Unlock()
+}</span>
+
+func (d *RetryPool[T]) getContext() (context.Context, context.CancelFunc) <span class="cov8" title="1">{
+        return context.WithTimeout(context.Background(), d.opts.processingDelay)
+}</span>
+
+// Execute the handler with panic recovery
+func (d *RetryPool[T]) execWithRecover(ctx context.Context, v T, age time.Duration) (err error) <span class="cov8" title="1">{
+        defer func() </span><span class="cov8" title="1">{
+                if r := recover(); r != nil </span><span class="cov0" title="0">{
+                        if d.logPanicFunc != nil </span><span class="cov0" title="0">{
+                                d.logPanicFunc(ctx, r, debug.Stack())
+                        }</span>
+
+                        <span class="cov0" title="0">err = fmt.Errorf("panic in work function recovered: %v", r)</span>
+                }
+        }()
+
+        <span class="cov8" title="1">return d.workFunc(ctx, v, age)</span>
+}
+
+func (d *RetryPool[T]) timeToMaxMetric(age time.Duration) <span class="cov8" title="1">{
+        // These are not entirely correct calculations, as otherwise we would have to iterate over all the data in the error queue
+        // But it's sufficient for monitoring purposes, as it's better than not showing the situation at all
+        if (age == 0 &amp;&amp; d.RetryQueueLen() == 0) || atomic.LoadInt64(&amp;d.maxAge) &lt; int64(age) </span><span class="cov8" title="1">{
+                atomic.StoreInt64(&amp;d.maxAge, int64(age))
+        }</span>
+
+        <span class="cov8" title="1">if d.metricTimeToMaxFunc != nil </span><span class="cov0" title="0">{
+                d.metricTimeToMaxFunc(100.0 * float64(atomic.LoadInt64(&amp;d.maxAge)) / float64(d.opts.maxAge))
+        }</span>
+}
+</pre>
+		
+		</div>
+	</body>
+	<script>
+	(function() {
+		var files = document.getElementById('files');
+		var visible;
+		files.addEventListener('change', onChange, false);
+		function select(part) {
+			if (visible)
+				visible.style.display = 'none';
+			visible = document.getElementById(part);
+			if (!visible)
+				return;
+			files.value = part;
+			visible.style.display = 'block';
+			location.hash = part;
+		}
+		function onChange() {
+			select(files.value);
+			window.scrollTo(0, 0);
+		}
+		if (location.hash != "") {
+			select(location.hash.substr(1));
+		}
+		if (!visible) {
+			select("file0");
+		}
+	})();
+	</script>
+</html>
